@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>中心法则 · 复制 / 转录 / 翻译</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:24px 0;background:#f6f6f4;color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+  .tabs{display:flex;gap:6px;margin-bottom:14px;padding:4px;border:1px solid #e0e0da;border-radius:8px;background:#fbfbf8}
+  .tab{appearance:none;border:none;background:transparent;font:inherit;font-size:12px;letter-spacing:.04em;color:#8a8a84;padding:7px 18px;border-radius:5px;cursor:pointer;transition:.15s}
+  .tab:hover{color:#1a1a1a}
+  .tab.active{background:#1a1a1a;color:#f6f6f4}
+  .stage{width:min(96vw,780px)}
+  .pane{display:none}
+  .pane.active{display:block}
+  .bar{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
+  .bar h1{margin:0;font-size:13px;font-weight:600;letter-spacing:.1em}
+  .bar .cnt{font-size:11px;color:#b0b0aa;font-variant-numeric:tabular-nums;letter-spacing:.06em}
+  canvas{display:block;width:100%;height:auto}
+  .foot{display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:11px;color:#a8a8a2;letter-spacing:.04em}
+  .keys{display:flex;gap:8px}
+  .key{display:inline-flex;align-items:center;justify-content:center;width:28px;height:22px;border:1px solid #d5d5cf;border-radius:4px;font-size:12px;color:#8a8a84;cursor:pointer;user-select:none;background:transparent;transition:.15s}
+  .key:hover{border-color:#1a1a1a;color:#1a1a1a}
+  .key:active{background:#1a1a1a;color:#f6f6f4}
+</style>
+</head>
+<body>
+
+<div class="tabs">
+  <button class="tab active" data-i="0">DNA 复制</button>
+  <button class="tab" data-i="1">转录</button>
+  <button class="tab" data-i="2">翻译</button>
+</div>
+
+<div class="stage">
+  <section class="pane active">
+    <div class="bar"><h1>DNA 复制</h1><div class="cnt">00 / 26</div></div>
+    <canvas></canvas>
+    <div class="foot">
+      <span>← → 逐幕 · 黑箭头 = DNA 3′ · 紫箭头 = RNA 引物 3′ · 紫圈 = NTP · 灰圈 = dNTP</span>
+      <div class="keys"><div class="key prev">←</div><div class="key next">→</div></div>
+    </div>
+  </section>
+  <section class="pane">
+    <div class="bar"><h1>转录</h1><div class="cnt">00 / 18</div></div>
+    <canvas></canvas>
+    <div class="foot">
+      <span>← → 逐幕 · 黑箭头 = DNA 3′ · 紫箭头 = RNA 3′ · 紫平头 = RNA 5′ · 紫圈 = NTP</span>
+      <div class="keys"><div class="key prev">←</div><div class="key next">→</div></div>
+    </div>
+  </section>
+  <section class="pane">
+    <div class="bar"><h1>翻译</h1><div class="cnt">00 / 34</div></div>
+    <canvas></canvas>
+    <div class="foot">
+      <span>← → 逐幕 · 紫色 = RNA · 黑箭头 = mRNA 3′ · 黑平头 = mRNA 5′</span>
+      <div class="keys"><div class="key prev">←</div><div class="key next">→</div></div>
+    </div>
+  </section>
+</div>
+
+<script>
+const clamp = v => Math.max(0, Math.min(1, v));
+const smooth = t => t*t*(3-2*t);
+const easeIO = t => t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t+2, 3)/2;
+const rnd = i => { const v = Math.sin(i*127.1 + 311.7)*43758.5453; return v - Math.floor(v); };
+const INK = '#1a1a1a', GREY = '#b9b9b2', PURPLE = '#9333ea', DNTP = '#a3a39c';
+const P5 = '5′', P3 = '3′';
+
+function setupPane(sec, W, H){
+  const cvs = sec.querySelector('canvas');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cvs.width = W * dpr; cvs.height = H * dpr;
+  const ctx = cvs.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return ctx;
+}
+
+/* ================= 复制（未改动） ================= */
+const paneRep = (function(){
+  const W = 760, H = 340;
+  const sec = document.querySelectorAll('.pane')[0];
+  const ctx = setupPane(sec, W, H);
+  const cntEl = sec.querySelector('.cnt');
+  const cy = 170, XB = 56, XR = 700;
+  const OPEN = 50, NEW = 26, FADE = 40;
+  const POLY_DELAY = 44, LAG_DELAY = 28, GROW = 40;
+  const PRIMER = 20, PRIME_TIME = 16;
+  const Y_LEAD = cy + 17 + NEW, Y_LAG = cy - 17 - NEW;
+  const N_SEG = 6, SEG = 100, SEG_START = XB + 10;
+  const A_END = 6, B_END = 16, C_END = 21, D_END = 26, TOTAL = D_END;
+  const BASES = ['A','T','G','C'], COMP = {A:'T',T:'A',G:'C',C:'G'};
+  const baseAt = i => BASES[Math.floor(rnd(i)*4)];
+  const sep = (x,f) => smooth(clamp((f - x)/FADE));
+  const yTopM = (x,f) => cy - 17 - OPEN*sep(x,f);
+  const yBotM = (x,f) => cy + 17 + OPEN*sep(x,f);
+  const BPOS = [];
+  (function(){ let x = XB + 18, n = 0; while (x < XR - 12){ BPOS.push(x); x += 27 + rnd(n*1.73 + 4.1)*15; n++; } })();
+  function poly(fn,x0,x1,w){ if(x1-x0<3)return; ctx.beginPath(); for(let x=x0;x<=x1;x+=2){const y=fn(x); x===x0?ctx.moveTo(x,y):ctx.lineTo(x,y);} ctx.lineWidth=w; ctx.strokeStyle=INK; ctx.lineCap='round'; ctx.lineJoin='round'; ctx.stroke(); }
+  function seg(x0,x1,y,w,a,c){ if(x1-x0<0.3)return; ctx.globalAlpha=a===undefined?1:a; ctx.beginPath(); ctx.moveTo(x0,y); ctx.lineTo(x1,y); ctx.lineWidth=w; ctx.strokeStyle=c||INK; ctx.lineCap='butt'; ctx.stroke(); ctx.globalAlpha=1; }
+  function triRight(x,y,a,c){ if((a===undefined?1:a)<0.01)return; ctx.globalAlpha=a===undefined?1:a; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x-10,y-5.5); ctx.lineTo(x-10,y+5.5); ctx.closePath(); ctx.fillStyle=c||INK; ctx.fill(); ctx.globalAlpha=1; }
+  function triLeft(x,y,a,c){ if((a===undefined?1:a)<0.01)return; ctx.globalAlpha=a===undefined?1:a; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x+10,y-5.5); ctx.lineTo(x+10,y+5.5); ctx.closePath(); ctx.fillStyle=c||INK; ctx.fill(); ctx.globalAlpha=1; }
+  function flat(x,y,a){ if((a===undefined?1:a)<0.01)return; ctx.globalAlpha=a===undefined?1:a; ctx.beginPath(); ctx.moveTo(x,y-6); ctx.lineTo(x,y+6); ctx.lineWidth=2.4; ctx.strokeStyle=INK; ctx.lineCap='round'; ctx.stroke(); ctx.globalAlpha=1; }
+  const ENZ = {helicase:{n:10,amp:0.34}, primase:{n:7,amp:0.40}, pol3:{n:9,amp:0.26}, pol1:{n:11,amp:0.18}, ligase:{n:6,amp:0.46}};
+  function blob(cx,cyy,rx,ry,seed,a,shape){ if(a<0.02)return; const n=shape?shape.n:8, amp=shape?shape.amp:0.3; ctx.globalAlpha=a; ctx.beginPath(); for(let i=0;i<n;i++){const ang=(i/n)*Math.PI*2-Math.PI/2+(amp*0.5)*(rnd(seed+1.7)-0.5); const r=1-amp*0.5+amp*rnd(seed+i*7.31); const px=cx+Math.cos(ang)*rx*r, py=cyy+Math.sin(ang)*ry*r; i===0?ctx.moveTo(px,py):ctx.lineTo(px,py);} ctx.closePath(); ctx.lineWidth=1.7; ctx.strokeStyle=INK; ctx.lineJoin='round'; ctx.stroke(); ctx.globalAlpha=1; }
+  const segSx0 = k => SEG_START + k*SEG, segSx1 = k => segSx0(k) + SEG;
+  function segInfo(k,lagX){ const sx0=segSx0(k), sx1=segSx1(k), appear=clamp((lagX-sx1)/PRIME_TIME); if(appear<=0.01)return null; const prog=clamp((lagX-sx1-PRIME_TIME)/GROW), p0=sx1-PRIMER; return {k,sx0,sx1,appear,prog,xl:p0-(SEG-PRIMER)*prog}; }
+  const gapLeft = j => N_SEG - 2 - j;
+  const repOf = (j,r) => clamp(r*(N_SEG-1)-j,0,1);
+  const ligOf = (j,l) => clamp(l*(N_SEG-1)-j,0,1);
+  function hasLagAt(x,infos){ for(let i=0;i<infos.length;i++){const t=infos[i]; if(x>=t.leftR&&x<=t.wireR)return true;} return false; }
+  const dntps = []; let lastSpawn=0, lastTargets=[], lastT=0;
+  function updateDntps(now,dt,targets){ if(now-lastSpawn>330&&dntps.length<10&&targets.length>0){lastSpawn=now; const tg=targets[Math.floor(Math.random()*targets.length)]; const above=tg.y<cy; const x0=tg.x+(Math.random()-0.5)*140, y0=above?-22:H+22; const cX=(x0+tg.x)/2+(Math.random()-0.5)*80, cY=(y0+tg.y)/2+(Math.random()-0.5)*46; dntps.push({x0,y0,cx:cX,cyy:cY,tx:tg.x,ty:tg.y,t:0,dur:0.7+Math.random()*0.5,base:BASES[Math.floor(Math.random()*4)],r0:6.5+Math.random()*2,type:tg.type||'dntp'});} for(let i=dntps.length-1;i>=0;i--){dntps[i].t+=dt/dntps[i].dur; if(dntps[i].t>=1)dntps.splice(i,1);} }
+  function drawDntps(){ for(let i=0;i<dntps.length;i++){const p=dntps[i]; const k=1-Math.pow(1-p.t,2), u=1-k; const x=u*u*p.x0+2*u*k*p.cx+k*k*p.tx, y=u*u*p.y0+2*u*k*p.cyy+k*k*p.ty; let a=p.t<0.15?p.t/0.15:1; if(p.t>0.8)a=(1-p.t)/0.2; const r=p.r0*(1-0.55*k); const col=p.type==='ntp'?PURPLE:DNTP; ctx.globalAlpha=a*0.85; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.lineWidth=1.1; ctx.strokeStyle=col; ctx.stroke(); ctx.fillStyle=col; ctx.font=Math.max(5,r*1.1)+'px Georgia,"Times New Roman",serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(p.base,x,y+0.5); ctx.globalAlpha=1; } }
+  const detachParts=[]; let lastDetach=0;
+  function updateDetach(dt){ for(let i=detachParts.length-1;i>=0;i--){const p=detachParts[i]; p.x+=p.vx*dt*60; p.y+=p.vy*dt*60; p.vy-=0.006*dt*60; p.life-=0.026*dt*60; if(p.life<=0)detachParts.splice(i,1);} }
+  function drawDetach(){ for(let i=0;i<detachParts.length;i++){const p=detachParts[i]; ctx.globalAlpha=clamp(p.life); ctx.beginPath(); ctx.moveTo(p.x-p.len/2,p.y); ctx.lineTo(p.x+p.len/2,p.y); ctx.lineWidth=2.2; ctx.strokeStyle=PURPLE; ctx.lineCap='round'; ctx.stroke(); ctx.globalAlpha=1;} }
+
+  function draw(now,shown){
+    const dt = lastT ? Math.min(0.05,(now-lastT)/1000) : 0.016; lastT = now;
+    ctx.clearRect(0,0,W,H);
+    updateDntps(now,dt,lastTargets); drawDntps(); updateDetach(dt);
+    const fMax = XR + GROW + POLY_DELAY + LAG_DELAY;
+    let fRaw, repP=0, ligP=0;
+    if(shown<=A_END){ fRaw = XB+(shown/A_END)*180; }
+    else if(shown<=B_END){ const t=(shown-A_END)/(B_END-A_END); fRaw=(XB+180)+t*(fMax-(XB+180)); }
+    else { fRaw=fMax; repP=clamp((shown-B_END)/(C_END-B_END),0,1); ligP=clamp((shown-C_END)/(D_END-C_END),0,1); }
+    const polX = fRaw-POLY_DELAY, lagPolX = polX-LAG_DELAY;
+    const fTopM = x=>yTopM(x,fRaw), fBotM = x=>yBotM(x,fRaw);
+    poly(fTopM,XB,XR,2.6); poly(fBotM,XB,XR,2.6);
+    flat(XB,fTopM(XB)); triRight(XR,fTopM(XR)); triLeft(XB,fBotM(XB)); flat(XR,fBotM(XR));
+    const leadEnd = Math.min(polX,XR), primR = XB+4+PRIMER;
+    const leadTrim = clamp((repP-0.85)/0.15,0,1), primL = XB+4+leadTrim*PRIMER;
+    if(leadEnd>XB+6){ const pe=Math.min(primR,leadEnd), pSyn=clamp((leadEnd-(XB+4))/PRIMER), yL=Y_LEAD-11*(1-clamp(pSyn/0.85)); if(pe-primL>0.5){seg(primL,pe,yL,2.2,1,PURPLE); triRight(pe,yL,1,PURPLE);} if(leadEnd>primR+1){seg(primR,leadEnd,Y_LEAD,2.2,1); triRight(leadEnd,Y_LEAD);} flat(primL,Y_LEAD); }
+    const infos=[];
+    for(let k=0;k<N_SEG;k++){const info=segInfo(k,lagPolX); if(info)infos.push(info);}
+    for(let i=0;i<infos.length;i++){const info=infos[i], k=info.k, p0=info.sx1-PRIMER; info.leftR=(info.appear<0.999)?(info.sx1-PRIMER*info.appear):info.xl; info.wireR=info.sx1; info.rj=0; info.xp=info.sx1; if(k<N_SEG-1){ if(info.appear>=0.999){const j=N_SEG-2-k, rj=repOf(j,repP); info.rj=rj; info.xp=info.sx1-rj*PRIMER;} } else { if(info.appear>=0.999){const trimP=clamp((repP-0.85)/0.15,0,1); info.wireR=info.sx1-trimP*PRIMER;} } }
+    if(now-lastDetach>85){ for(let i=0;i<infos.length;i++){const info=infos[i]; if(info.rj>0.03&&info.rj<0.97){lastDetach=now; detachParts.push({x:info.xp,y:Y_LAG,vx:(Math.random()-0.5)*0.4,vy:-0.42-Math.random()*0.3,life:1,len:5+Math.random()*4}); break;}} }
+    for(let i=0;i<infos.length;i++){
+      const info=infos[i], k=info.k, sx1=info.sx1, p0=sx1-PRIMER, app=info.appear, yP=Y_LAG-12*(1-clamp(app/0.85));
+      if(info.xl<p0-0.5)seg(info.xl,p0,Y_LAG,2.2,1);
+      if(app<0.999){ const pl=sx1-PRIMER*app; seg(pl,sx1,yP,2.2,1,PURPLE); triLeft(pl,yP,1,PURPLE); }
+      else if(k<N_SEG-1){ if(info.rj>0.005)seg(info.xp,sx1,Y_LAG,2.2,1); if(info.xp-p0>0.5){seg(p0,info.xp,Y_LAG,2.2,1,PURPLE); triLeft(p0,Y_LAG,1,PURPLE);} }
+      else { if(info.wireR-p0>0.5){seg(p0,info.wireR,Y_LAG,2.2,1,PURPLE); triLeft(p0,Y_LAG,1,PURPLE);} }
+      let left3=info.xl, a3=1;
+      if(k>0){ const jp=N_SEG-1-k, rj=repOf(jp,repP); left3=info.xl-rj*PRIMER; a3=1-ligOf(jp,ligP); }
+      triLeft(left3,Y_LAG,a3);
+      if(k<N_SEG-1){ const j=N_SEG-2-k, rj=repOf(j,repP); flat(sx1-rj*PRIMER,Y_LAG,1-ligOf(j,ligP)); }
+      else { flat(info.wireR,Y_LAG,1); }
+    }
+    for(let j=0;j<N_SEG-1;j++){ const k=gapLeft(j); if(repOf(j,repP)<0.999)continue; const lj=ligOf(j,ligP), p0=segSx1(k)-PRIMER, nw=2.6*(1-lj); if(nw>0.1)ctx.clearRect(p0-nw/2,Y_LAG-4,nw,8); }
+    drawDetach();
+    ctx.font='8.5px Georgia,"Times New Roman","Songti SC","STSong",serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillStyle=GREY;
+    for(let n=0;n<BPOS.length;n++){ const x=BPOS[n], b=baseAt(n*1.3+5), jit=(rnd(n*2.9+0.7)-0.5)*2.6;
+      if(x>=fRaw+22){ ctx.fillText(b,x,cy-9+jit); ctx.fillText(COMP[b],x,cy+9+jit); }
+      else if(x<=fRaw-22){ const s=sep(x,fRaw); if(s<0.3)continue; const yt=yTopM(x,fRaw), yb=yBotM(x,fRaw); if(hasLagAt(x,infos))ctx.fillText(COMP[b],x,Y_LAG-7+jit); ctx.fillText(b,x,yt+7+jit); if(x>primL+1&&x<leadEnd-2)ctx.fillText(COMP[b],x,Y_LEAD+7+jit); ctx.fillText(b,x,yb-7+jit); } }
+    const helX=Math.min(fRaw,XR), helA=(1-clamp((fRaw-XR)/48))*0.95;
+    if(helA>0.02)blob(helX,cy,25,41,5,helA,ENZ.helicase);
+    if(leadEnd>XB+8&&repP===0&&ligP===0){ if(leadEnd<primR-1){ blob(leadEnd,Y_LEAD,18,16,41,0.95,ENZ.primase); } else { const pa=(1-clamp((leadEnd-(XR-34))/30))*0.95; if(pa>0.02)blob(leadEnd,Y_LEAD,21,17,11,pa,ENZ.pol3); } }
+    if(repP===0&&ligP===0){ for(let i=0;i<infos.length;i++){const info=infos[i]; if(info.appear<0.85){const pl=info.sx1-PRIMER*info.appear; blob(pl-4,Y_LAG,17,13,51+info.k*3,(1-info.appear)*0.95,ENZ.primase);} else if(info.xl<info.sx1-PRIMER-4&&info.prog<0.999){ blob(info.xl,Y_LAG,19,15,21,0.95,ENZ.pol3); } } }
+    if(repP>0&&ligP===0){ for(let i=0;i<infos.length;i++){const info=infos[i]; if(info.rj>0.01&&info.rj<0.99)blob(info.xp,Y_LAG,26,15,81+info.k*3,0.95,ENZ.pol1);} const tp=clamp((repP-0.85)/0.15,0,1); if(tp>0.01&&tp<0.99){const xp=segSx1(N_SEG-1)-tp*PRIMER; blob(xp,Y_LAG,22,14,95,0.95,ENZ.pol1);} }
+    if(ligP>0){ for(let j=0;j<N_SEG-1;j++){const lj=ligOf(j,ligP); if(lj>0.01&&lj<0.99){const k=gapLeft(j), p0=segSx1(k)-PRIMER; blob(p0,Y_LAG,16,13,71+j*3,0.95,ENZ.ligase);}} }
+    ctx.font='600 10px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#8a8a84'; ctx.textAlign='right'; ctx.textBaseline='middle';
+    if(leadEnd>XB+16){ ctx.globalAlpha=clamp((leadEnd-XB-16)/24); ctx.fillText('前导链',XB-2,Y_LEAD-10); ctx.globalAlpha=1; }
+    if(infos.length>0){ ctx.globalAlpha=clamp(infos[0].appear); ctx.fillText('后随链',XB-2,Y_LAG+10); ctx.globalAlpha=1; }
+    ctx.font='600 11px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#9a9a94'; ctx.textAlign='center';
+    ctx.fillText(P5,XB-14,fTopM(XB)); ctx.fillText(P3,XR+14,fTopM(XR)); ctx.fillText(P3,XB-14,fBotM(XB)); ctx.fillText(P5,XR+14,fBotM(XR));
+    if(leadTrim>=0.99){ ctx.font='600 10px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle=PURPLE; ctx.textAlign='left'; ctx.fillText('前导链 '+P5+' 端引物去除后无法填补',XB-6,Y_LEAD+30); ctx.fillStyle='#9a9a94'; ctx.font='10px -apple-system,"PingFang SC",sans-serif'; ctx.fillText('露出模板 '+P3+' 突出端',XB-6,Y_LEAD+44); }
+    if(ligP>=0.99){ ctx.font='600 10px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle=PURPLE; ctx.textAlign='center'; ctx.fillText('端粒缩短',XR-18,cy-92); ctx.fillStyle='#9a9a94'; ctx.font='10px -apple-system,"PingFang SC",sans-serif'; ctx.fillText(P3+' 突出端',XR-6,cy-72); }
+    ctx.textAlign='center'; ctx.fillStyle='#b8b8b2'; ctx.font='10px -apple-system,"PingFang SC",sans-serif';
+    if(shown<B_END){ const tx=Math.max(XB+36,Math.min(XR-10,fRaw)); ctx.fillText('解旋方向 →',tx,cy-OPEN-24); }
+    else if(shown<C_END){ ctx.fillText('聚合酶 I（边切边填）',(SEG_START+XR)/2,cy-OPEN-24); }
+    else { ctx.fillText('连接酶（封 nick）',(SEG_START+XR)/2,cy-OPEN-24); }
+    ctx.font='600 11px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#8a8a84'; ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+    let caption;
+    if(shown<A_END){ if(leadEnd<XB+4)caption='解旋酶在起始处解开双链'; else if(leadEnd<primR-1)caption='引物酶合成 RNA 引物（紫色），结合到模板'; else caption='DNA 聚合酶 III 从引物 '+P3+' 端开始延伸前导链'; }
+    else if(shown<B_END){ caption='复制叉推进 · 前导链连续 · 后随链形成冈崎片段'; }
+    else if(shown<C_END){ caption='DNA 聚合酶 I 从引物 '+P5+' 端推进：边切 RNA 边补 DNA，留下 nick'; }
+    else { caption = ligP>=0.99 ? '复制完成 · 两条子链的 '+P5+' 端都缩短（末端复制问题）' : 'DNA 连接酶封闭 nick（封口后 '+P3+' 箭头与 '+P5+' 平头同时消失）'; }
+    ctx.fillText(caption,12,H-18);
+    const tg=[];
+    if(repP===0&&ligP===0){ if(leadEnd>XB+10&&leadEnd<XR-2){ const isP=leadEnd<primR-0.5; tg.push({x:leadEnd,y:Y_LEAD,type:isP?'ntp':'dntp'}); } for(let i=0;i<infos.length;i++){const info=infos[i]; if(info.appear<0.85){const pl=info.sx1-PRIMER*info.appear; tg.push({x:pl,y:Y_LAG,type:'ntp'});} else if(info.xl<info.sx1-PRIMER-2&&info.prog<0.999){tg.push({x:info.xl,y:Y_LAG,type:'dntp'});}} }
+    else if(repP>0&&ligP===0){ for(let i=0;i<infos.length;i++){const info=infos[i]; if(info.rj>0.02&&info.rj<0.98)tg.push({x:info.xp,y:Y_LAG,type:'dntp'});} }
+    lastTargets = tg;
+  }
+  let step=0, shown=0, from=0, to=0, t0=-1e9;
+  const DUR = 420;
+  const upd = () => cntEl.textContent = String(step).padStart(2,'0') + ' / ' + TOTAL;
+  upd();
+  function go(dir){ const tgt=Math.max(0,Math.min(TOTAL,step+dir)); if(tgt===step)return; from=shown; step=tgt; to=step; t0=performance.now(); upd(); }
+  function isActive(){ return sec.classList.contains('active'); }
+  let last=0;
+  function loop(now){ if(isActive()){ if(!last)last=now; const t=Math.min(1,(now-t0)/DUR); shown=from+(to-from)*easeIO(t); draw(now,shown); } else { last=0; } requestAnimationFrame(loop); }
+  requestAnimationFrame(loop);
+  sec.querySelector('.next').onclick=()=>go(1); sec.querySelector('.prev').onclick=()=>go(-1);
+  return {go,isActive};
+})();
+
+/* ================= 转录（本次修改：泡外碱基锚定 x） ================= */
+const paneTrx = (function(){
+  const W = 760, H = 340;
+  const sec = document.querySelectorAll('.pane')[1];
+  const ctx = setupPane(sec, W, H);
+  const cntEl = sec.querySelector('.cnt');
+
+  const XB = 60, XR = 700;
+  const TOP0 = 160, BOT = 196;
+  const TOP_IN = 36, BOT_IN = 12;
+  const POOL_HALF = 50, FADE = 24;
+  const pf0 = 140, pf1 = 600;
+
+  const Y_TOP_IN = TOP0 - TOP_IN;
+  const Y_BOT_IN = BOT + BOT_IN;
+
+  const XS = pf0 + 10;
+  const Y5 = 100;
+  const RY = 148;
+  const R_H_IN = 28;
+  const R_SLANT_W = 26;
+
+  const DBASES = ['A','T','G','C'], DCOMP = {A:'T',T:'A',G:'C',C:'G'};
+  const RBASES = ['A','U','G','C'], RCOMP = {A:'U',T:'A',G:'C',C:'G'};
+  const dbaseAt = i => DBASES[Math.floor(rnd(i)*4)];
+
+  // 模板碱基由 x 坐标决定：DNA 固定，碱基就不滑动
+  const TPL_STEP = 12;
+  const tplIdx = x => Math.round(x / TPL_STEP) + 3;
+  const tplBase = x => dbaseAt(tplIdx(x));
+
+  const BPOS = [];
+  (function(){ let x = XB + 18, n = 0; while (x < XR - 12){ BPOS.push(x); x += 28 + rnd(n*1.73 + 4.1)*15; n++; } })();
+
+  function poolSep(x,pf,openK){ if(openK<=0.001)return 0; const d=POOL_HALF+FADE-Math.abs(x-pf); if(d<=0)return 0; return smooth(Math.min(1,d/FADE))*openK; }
+  const yTop = (x,pf,openK) => TOP0 - TOP_IN*poolSep(x,pf,openK);
+  const yBot = (x,pf,openK) => BOT + BOT_IN*poolSep(x,pf,openK);
+
+  function rnaPath(pf3){
+    if (pf3 <= XS + 2) return [];
+    const gap = pf3 - XS;
+    const pts = [{x: pf3, y: RY}];
+    if (gap >= R_H_IN + R_SLANT_W){
+      pts.push({x: pf3 - R_H_IN, y: RY});
+      pts.push({x: pf3 - R_H_IN - R_SLANT_W, y: Y5});
+      pts.push({x: XS, y: Y5});
+    } else if (gap >= R_H_IN){
+      const t = (gap - R_H_IN) / R_SLANT_W;
+      pts.push({x: pf3 - R_H_IN, y: RY});
+      pts.push({x: XS, y: RY + (Y5 - RY) * t});
+    } else {
+      pts.push({x: XS, y: RY});
+    }
+    return pts;
+  }
+
+  function straighten(pts, t){
+    if (t <= 0.001 || pts.length < 2) return pts;
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i-1] + Math.hypot(pts[i].x-pts[i-1].x, pts[i].y-pts[i-1].y));
+    const total = cum[cum.length-1] || 1;
+    return pts.map((p, i) => {
+      const f = cum[i]/total;
+      const tx = XS + (1 - f) * total;
+      return {x: p.x + (tx-p.x)*t, y: p.y + (Y5-p.y)*t};
+    });
+  }
+
+  // 计算 x 位置在原始 RNA 折线上的 y 坐标
+  function rnaYAtX(x, pf3){
+    const gap = pf3 - XS;
+    const xBubbleL = pf3 - R_H_IN;
+    if (gap >= R_H_IN + R_SLANT_W){
+      const xSlantL = pf3 - R_H_IN - R_SLANT_W;
+      if (x >= xSlantL) return Y5 + (RY - Y5) * (x - xSlantL) / R_SLANT_W;
+      return Y5;
+    } else if (gap >= R_H_IN){
+      const y5t = RY + (Y5 - RY) * (gap - R_H_IN) / R_SLANT_W;
+      return y5t + (RY - y5t) * (x - XS) / (xBubbleL - XS);
+    }
+    return RY;
+  }
+
+  function curve(fn,x0,x1,w,c){ ctx.beginPath(); for(let x=x0;x<=x1;x+=2){const y=fn(x); x===x0?ctx.moveTo(x,y):ctx.lineTo(x,y);} ctx.lineWidth=w; ctx.strokeStyle=c||INK; ctx.lineCap='round'; ctx.lineJoin='round'; ctx.stroke(); }
+  function line(x0,y0,x1,y1,w,c){ if(Math.abs(x1-x0)+Math.abs(y1-y0)<0.5)return; ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1); ctx.lineWidth=w; ctx.strokeStyle=c||INK; ctx.lineCap='round'; ctx.stroke(); }
+  function triRight(x,y,a,c){ if((a===undefined?1:a)<0.01)return; ctx.globalAlpha=a===undefined?1:a; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x-10,y-5.5); ctx.lineTo(x-10,y+5.5); ctx.closePath(); ctx.fillStyle=c||INK; ctx.fill(); ctx.globalAlpha=1; }
+  function triLeft(x,y,a,c){ if((a===undefined?1:a)<0.01)return; ctx.globalAlpha=a===undefined?1:a; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x+10,y-5.5); ctx.lineTo(x+10,y+5.5); ctx.closePath(); ctx.fillStyle=c||INK; ctx.fill(); ctx.globalAlpha=1; }
+  function flat(x,y,a,c){ if((a===undefined?1:a)<0.01)return; ctx.globalAlpha=a===undefined?1:a; ctx.beginPath(); ctx.moveTo(x,y-6); ctx.lineTo(x,y+6); ctx.lineWidth=2.4; ctx.strokeStyle=c||INK; ctx.lineCap='round'; ctx.stroke(); ctx.globalAlpha=1; }
+  function blob(cx,cyy,rx,ry,seed,a,shape){ if(a<0.02)return; const n=shape?shape.n:8, amp=shape?shape.amp:0.3; ctx.globalAlpha=a; ctx.beginPath(); for(let i=0;i<n;i++){const ang=(i/n)*Math.PI*2-Math.PI/2+(amp*0.5)*(rnd(seed+1.7)-0.5); const r=1-amp*0.5+amp*rnd(seed+i*7.31); const px=cx+Math.cos(ang)*rx*r, py=cyy+Math.sin(ang)*ry*r; i===0?ctx.moveTo(px,py):ctx.lineTo(px,py);} ctx.closePath(); ctx.lineWidth=1.7; ctx.strokeStyle=INK; ctx.lineJoin='round'; ctx.stroke(); ctx.globalAlpha=1; }
+
+  const ntps=[]; let lastSpawn=0, lastT=0;
+  function updateNtps(now,dt,target){
+    if(target&&now-lastSpawn>300&&ntps.length<8){
+      lastSpawn=now;
+      const above=Math.random()<0.5;
+      const x0=target.x+(Math.random()-0.5)*130, y0=above?-18:H+18;
+      const cX=(x0+target.x)/2+(Math.random()-0.5)*70, cY=(y0+target.y)/2+(Math.random()-0.5)*40;
+      ntps.push({x0,y0,cx:cX,cyy:cY,tx:target.x,ty:target.y,t:0,dur:0.7+Math.random()*0.5,
+        base: RCOMP[tplBase(target.x)],
+        r0:6.5+Math.random()*2});
+    }
+    for(let i=ntps.length-1;i>=0;i--){ntps[i].t+=dt/ntps[i].dur; if(ntps[i].t>=1)ntps.splice(i,1);}
+  }
+  function drawNtps(){ for(let i=0;i<ntps.length;i++){const p=ntps[i]; const k=1-Math.pow(1-p.t,2), u=1-k; const x=u*u*p.x0+2*u*k*p.cx+k*k*p.tx, y=u*u*p.y0+2*u*k*p.cyy+k*k*p.ty; let a=p.t<0.15?p.t/0.15:1; if(p.t>0.78)a=(1-p.t)/0.22; const r=p.r0*(1-0.55*k); ctx.globalAlpha=a*0.85; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.lineWidth=1.1; ctx.strokeStyle=PURPLE; ctx.stroke(); ctx.fillStyle=PURPLE; ctx.font=Math.max(5,r*1.1)+'px Georgia,"Times New Roman",serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(p.base,x,y+0.5); ctx.globalAlpha=1; } }
+
+  function draw(now,shown){
+    const dt = lastT ? Math.min(0.05,(now-lastT)/1000) : 0.016; lastT = now;
+    ctx.clearRect(0,0,W,H);
+
+    let pf, openK=0, phase, enzA=0, rnaDx=0, rnaDy=0, straightT=0;
+    if(shown<=3.5){
+      pf=pf0;
+      if(shown<=1.5){ enzA=clamp(shown/1.5); phase='bind'; }
+      else { enzA=1; openK=clamp((shown-1.5)/2); phase='open'; }
+    } else if(shown<=14){
+      const t=(shown-3.5)/10.5; pf=pf0+t*(pf1-pf0); openK=1; enzA=1; phase='elong';
+    } else if(shown<=16){
+      pf=pf1; openK=1; enzA=1; phase='term';
+    } else {
+      const t=clamp((shown-16)/2); pf=pf1+t*60; openK=1-t; enzA=1-t; phase='done'; straightT=smooth(t); rnaDx=-t*10; rnaDy=-t*10;
+    }
+    const pf3 = (phase==='done') ? pf1 : pf;
+
+    let ntpTarget=null;
+    if(phase==='elong' && pf3 > XS + 20) ntpTarget = {x: pf3, y: RY};
+    updateNtps(now,dt,ntpTarget); drawNtps();
+
+    // 泡外 DNA 碱基
+    ctx.font='8.5px Georgia,"Times New Roman","Songti SC","STSong",serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillStyle=GREY;
+    for(let n=0;n<BPOS.length;n++){
+      const x=BPOS[n]; if(poolSep(x,pf,openK)>0.08)continue;
+      const b=dbaseAt(n*1.3+5), jit=(rnd(n*2.9+0.7)-0.5)*2;
+      ctx.fillText(b,x,yTop(x,pf,openK)+8+jit);
+      ctx.fillText(DCOMP[b],x,yBot(x,pf,openK)-8+jit);
+    }
+
+    // DNA 双链
+    curve(x=>yTop(x,pf,openK),XB,XR,2.6); triLeft(XB,yTop(XB,pf,openK),1); flat(XR,yTop(XR,pf,openK),1);
+    curve(x=>yBot(x,pf,openK),XB,XR,2.6); flat(XB,yBot(XB,pf,openK),1); triRight(XR,yBot(XR,pf,openK),1);
+
+    // 泡内配对碱基：模板碱基 x 固定，RNA 碱基是它的互补
+    if((phase==='elong'||phase==='term') && pf3 > XS + 6){
+      ctx.save(); ctx.translate(rnaDx,rnaDy);
+      ctx.font='7.5px Georgia,"Times New Roman","Songti SC",serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+      const xStart = Math.max(XS + 2, pf3 - R_H_IN);
+      const xEnd = pf3 - 2;
+      const x0 = Math.ceil(xStart / TPL_STEP) * TPL_STEP;
+      for(let x=x0; x<xEnd; x+=TPL_STEP){
+        const tb = tplBase(x);
+        ctx.fillStyle=GREY; ctx.fillText(tb, x, Y_TOP_IN+7);
+        ctx.fillStyle=PURPLE; ctx.fillText(RCOMP[tb], x, RY-7);
+      }
+      ctx.restore();
+    }
+
+    // RNA 主体 + 泡外碱基（锚定 x）
+    if(phase !== 'bind' && phase !== 'open' && pf3 > XS + 2){
+      const pts0 = rnaPath(pf3);
+      if(pts0.length >= 2){
+        ctx.save(); ctx.translate(rnaDx,rnaDy);
+        const pts = straighten(pts0, straightT);
+        for(let i=0;i<pts.length-1;i++) line(pts[i].x,pts[i].y,pts[i+1].x,pts[i+1].y,2.2,PURPLE);
+        const p3=pts[0], p5=pts[pts.length-1];
+        flat(p5.x,p5.y,1,PURPLE);
+        triRight(p3.x,p3.y,1,PURPLE);
+
+        // 泡外 RNA 碱基：锚定 x 坐标，从 5′ 端 XS 开始，步长 TPL_STEP
+        // 转录中：已有碱基 x 不变；聚合酶前进只在右侧新增碱基
+        if(phase === 'elong' || phase === 'term'){
+          const xBubbleL = pf3 - R_H_IN;
+          const xBegin = Math.ceil((XS + 4) / TPL_STEP) * TPL_STEP;
+          ctx.font='7px Georgia,"Times New Roman","Songti SC",serif';
+          ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillStyle=PURPLE;
+          for(let x = xBegin; x < xBubbleL - 4; x += TPL_STEP){
+            const y = rnaYAtX(x, pf3);
+            ctx.fillText(RCOMP[tplBase(x)], x, y + 9);
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    // 聚合酶
+    if(enzA>0.02) blob(pf,162,62,50,7,enzA,{n:10,amp:0.22});
+
+    // 启动子 / 终止子
+    ctx.font='600 10px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#9a9a94'; ctx.textAlign='center'; ctx.textBaseline='alphabetic';
+    const markerY = 250;
+    ctx.fillText('启动子', pf0, markerY); ctx.fillText('终止子', pf1, markerY);
+    ctx.beginPath(); ctx.moveTo(pf0, markerY-6); ctx.lineTo(pf0, 218); ctx.moveTo(pf1, markerY-6); ctx.lineTo(pf1, 218); ctx.lineWidth=1; ctx.strokeStyle='#c8c8c2'; ctx.stroke();
+
+    // 端点标注
+    ctx.font='600 11px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#9a9a94'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(P3, XB-14, yTop(XB,pf,openK));
+    ctx.fillText(P5, XR+14, yTop(XR,pf,openK));
+    ctx.fillText(P5, XB-14, yBot(XB,pf,openK));
+    ctx.fillText(P3, XR+14, yBot(XR,pf,openK));
+
+    // 链标签
+    ctx.font='600 10px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#8a8a84'; ctx.textAlign='left';
+    ctx.fillText('模板链', XB+10, TOP0-24);
+    ctx.fillText('编码链', XB+10, BOT+30);
+
+    // 产物标注
+    if(phase==='done' && straightT > 0.9){
+      ctx.font='600 10px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle=PURPLE; ctx.textAlign='left'; ctx.textBaseline='middle';
+      ctx.fillText('RNA 产物', XS+rnaDx+8, Y5+rnaDy+18);
+    }
+
+    // 图注
+    ctx.font='600 11px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#8a8a84'; ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+    let caption;
+    if(phase==='bind') caption = 'RNA 聚合酶识别启动子并结合';
+    else if(phase==='open') caption = '转录泡形成：局部解旋，露出模板链，无需引物';
+    else if(phase==='elong') caption = '延伸：NTP 与模板互补配对，新碱基加在 RNA 的 '+P3+' 端，'+P5+' 端固定不动';
+    else if(phase==='term') caption = '到达终止子，转录停止';
+    else caption = 'RNA 聚合酶与转录泡解离，RNA 产物释放并伸直';
+    ctx.fillText(caption, 12, H-18);
+
+    // 方向提示
+    ctx.textAlign='center'; ctx.fillStyle='#b8b8b2'; ctx.font='10px -apple-system,"PingFang SC",sans-serif';
+    if(phase==='elong'){
+      const tipX = Math.max(XB+80, Math.min(XR-30, pf));
+      ctx.fillText('转录方向 →', tipX, 72);
+    }
+  }
+
+  const TOTAL = 18, DUR = 420;
+  let step=0, shown=0, from=0, to=0, t0=-1e9;
+  const upd = () => cntEl.textContent = String(step).padStart(2,'0') + ' / ' + TOTAL;
+  upd();
+  function go(dir){ const tgt=Math.max(0,Math.min(TOTAL,step+dir)); if(tgt===step)return; from=shown; step=tgt; to=step; t0=performance.now(); upd(); }
+  function isActive(){ return sec.classList.contains('active'); }
+  let last=0;
+  function loop(now){ if(isActive()){ if(!last)last=now; const t=Math.min(1,(now-t0)/DUR); shown=from+(to-from)*easeIO(t); draw(now,shown); } else { last=0; } requestAnimationFrame(loop); }
+  requestAnimationFrame(loop);
+  sec.querySelector('.next').onclick=()=>go(1); sec.querySelector('.prev').onclick=()=>go(-1);
+  return {go,isActive};
+})();
+
+/* ================= 翻译（未改动） ================= */
+const paneTln = (function(){
+  const W = 760, H = 420;
+  const sec = document.querySelectorAll('.pane')[2];
+  const ctx = setupPane(sec, W, H);
+  const cntEl = sec.querySelector('.cnt');
+  const mRNA_Y = 300, C0 = 150, CDX = 50;
+  const AA_Y = 240, AA_DY = 15;
+  const RB_CY = 224, RB_RX = 64, RB_RY = 48;
+  const S_CY = 288, S_RX = 56, S_RY = 16;
+  const TRNA_Y = 296;
+  const CODONS = ['AUG','GCU','UUC','GAU','AAA','CCU','GAG','UAA'];
+  const AAS = ['Met','Ala','Phe','Asp','Lys','Pro','Glu'];
+  const ANTI = ['UAC','CGA','AAG','CUA','UUU','GGA','CUC'];
+  const TRNA_T = [{a0:1.5,a1:3,f0:7,f1:8},{a0:4,a1:5,f0:11,f1:12},{a0:8,a1:9,f0:15,f1:16},{a0:12,a1:13,f0:19,f1:20},{a0:16,a1:17,f0:23,f1:24},{a0:20,a1:21,f0:27,f1:28},{a0:24,a1:25,f0:999,f1:1000}];
+  function trnaDy(i, shown){ const t=TRNA_T[i]; if(shown>=t.a0&&shown<t.f0){ const inT=clamp((shown-t.a0)/(t.a1-t.a0)); return -50*(1-smooth(inT)); } if(shown>=t.f0&&shown<t.f1){ const outT=clamp((shown-t.f0)/(t.f1-t.f0)); return 34*smooth(outT); } return null; }
+  function line(x0,y0,x1,y1,w,c){ if(Math.abs(x1-x0)+Math.abs(y1-y0)<0.3)return; ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1); ctx.lineWidth=w; ctx.strokeStyle=c||INK; ctx.lineCap='round'; ctx.stroke(); }
+  function circle(x,y,r,c,fill){ ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); if(fill){ctx.fillStyle=c; ctx.fill();} else {ctx.lineWidth=1.4; ctx.strokeStyle=c; ctx.stroke();} }
+  function flat(x,y,c){ ctx.beginPath(); ctx.moveTo(x,y-6); ctx.lineTo(x,y+6); ctx.lineWidth=2.4; ctx.strokeStyle=c||INK; ctx.lineCap='round'; ctx.stroke(); }
+  function triRight(x,y,c){ ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x-10,y-5.5); ctx.lineTo(x-10,y+5.5); ctx.closePath(); ctx.fillStyle=c||INK; ctx.fill(); }
+  function blob(cx,cy,rx,ry,seed,a,shape){ if(a<0.02)return; const n=shape?shape.n:8, amp=shape?shape.amp:0.3; ctx.globalAlpha=a; ctx.beginPath(); for(let i=0;i<n;i++){const ang=(i/n)*Math.PI*2-Math.PI/2+(amp*0.5)*(rnd(seed+1.7)-0.5); const r=1-amp*0.5+amp*rnd(seed+i*7.31); const px=cx+Math.cos(ang)*rx*r, py=cy+Math.sin(ang)*ry*r; i===0?ctx.moveTo(px,py):ctx.lineTo(px,py);} ctx.closePath(); ctx.lineWidth=1.7; ctx.strokeStyle=INK; ctx.lineJoin='round'; ctx.stroke(); ctx.globalAlpha=1; }
+  function drawAA(x,y,name,a){ if(a<0.02)return; ctx.globalAlpha=a; circle(x,y,8,INK,false); ctx.fillStyle=INK; ctx.font='6px -apple-system,"PingFang SC",sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(name,x,y); ctx.globalAlpha=1; }
+  function drawTRNA(x,yT,anti,a,dy){ if(a<0.02)return; ctx.save(); ctx.globalAlpha=a; ctx.translate(0,dy); const boxW=10,boxH=16, bxPos=[-13,0,13]; ctx.strokeStyle=PURPLE; ctx.lineWidth=1.1; for(let j=0;j<3;j++)ctx.strokeRect(x+bxPos[j]-boxW/2, yT-boxH, boxW, boxH); ctx.beginPath(); ctx.arc(x,yT-2,21,0.2*Math.PI,0.8*Math.PI,false); ctx.lineWidth=1.1; ctx.stroke(); const stemB=yT-boxH-4, stemT=stemB-32; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(x-5,stemB); ctx.lineTo(x-5,stemT); ctx.moveTo(x+5,stemB); ctx.lineTo(x+5,stemT); ctx.stroke(); ctx.lineWidth=1.1; for(let i=0;i<3;i++){const yy=stemB-8-i*9; ctx.beginPath(); ctx.moveTo(x-5,yy); ctx.lineTo(x+5,yy); ctx.stroke();} ctx.lineWidth=2.2; ctx.beginPath(); ctx.moveTo(x-14,stemT); ctx.lineTo(x+14,stemT); ctx.stroke(); ctx.font='8px Georgia,"Times New Roman","Songti SC",serif'; ctx.fillStyle=PURPLE; ctx.textAlign='center'; ctx.textBaseline='middle'; for(let j=0;j<3;j++)ctx.fillText(anti[j], x+bxPos[j], yT-boxH/2); ctx.restore(); }
+  const TRNA_TOP_Y = TRNA_Y - 16 - 4 - 32;
+  function draw(shown){
+    ctx.clearRect(0,0,W,H);
+    const smallA=clamp(shown/1.5), bigA=clamp((shown-3)/1);
+    const termT=clamp((shown-28)/1.5), doneT=clamp((shown-30)/2), rbOff=clamp((shown-31)/1.5);
+    let shifts=0;
+    for(let c=0;c<7;c++){ const s0=4+c*4+2, s1=4+c*4+3; if(shown>=s1){shifts=c+1;} else if(shown>=s0){shifts=c+smooth((shown-s0)/(s1-s0)); break;} else break; }
+    let bonds=0;
+    for(let c=0;c<7;c++){ const t0=4+c*4+1, t1=4+c*4+2; if(shown>=t1){bonds=c+1;} else if(shown>=t0){bonds=c+smooth((shown-t0)/(t1-t0)); break;} else break; }
+    const rx = C0 + CDX*shifts + CDX/2;
+    const chainX = C0 + CDX*bonds;
+    const k = Math.floor(bonds+1e-9);
+    line(60,mRNA_Y,700,mRNA_Y,2.6,PURPLE); flat(60,mRNA_Y,PURPLE); triRight(700,mRNA_Y,PURPLE);
+    ctx.font='9px Georgia,"Times New Roman","Songti SC","STSong",serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillStyle=PURPLE;
+    for(let c=0;c<8;c++){ const cx=C0+c*CDX, isStop=c===7; for(let j=0;j<3;j++){ ctx.globalAlpha=isStop?0.5:0.9; ctx.fillText(CODONS[c][j], cx-10+j*10, mRNA_Y+18); } ctx.globalAlpha=1; }
+    ctx.font='600 10px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#9a9a94'; ctx.textAlign='center';
+    ctx.fillText(P5,46,mRNA_Y); ctx.fillText(P3,714,mRNA_Y);
+    ctx.textAlign='left'; ctx.fillText('mRNA',66,mRNA_Y+34);
+    const rbDy1=rbOff*34, rbDy2=-rbOff*44, rbAlpha=1-rbOff;
+    if(smallA>0.02&&rbAlpha>0.02) blob(rx, S_CY+rbDy1, S_RX, S_RY, 3, smallA*rbAlpha, {n:8,amp:0.28});
+    if(bigA>0.02&&rbAlpha>0.02) blob(rx, RB_CY+rbDy2, RB_RX, RB_RY, 5, bigA*rbAlpha, {n:10,amp:0.2});
+    for(let i=0;i<7;i++){ const dy=trnaDy(i,shown); let alpha=0; if(dy!==null){ const t=TRNA_T[i]; if(shown<t.f0)alpha=clamp((shown-t.a0)/(t.a1-t.a0)); else alpha=1-clamp((shown-t.f0)/(t.f1-t.f0)); } if(doneT>0)alpha*=(1-doneT); if(alpha>0.02) drawTRNA(C0+CDX*i, TRNA_Y, ANTI[i], alpha, dy); }
+    const relY = -70*doneT;
+    if(bonds>0.001){
+      for(let i=0;i<k;i++){ const y0=AA_Y-(bonds-i)*AA_DY+relY, y1=AA_Y-(bonds-i-1)*AA_DY+relY; line(chainX,y0,chainX,y1,1.5,INK); }
+      for(let i=0;i<=k&&i<7;i++){ const y=AA_Y-(bonds-i)*AA_DY+relY; drawAA(chainX,y,AAS[i],1); }
+      if(doneT<0.5){ const nY=AA_Y-bonds*AA_DY+relY-15; ctx.font='600 9px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#9a9a94'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('N', chainX, nY); }
+    } else {
+      const dy0=trnaDy(0,shown);
+      if(dy0!==null){ const t0=TRNA_T[0]; let a=clamp((shown-t0.a0)/(t0.a1-t0.a0)); if(doneT>0)a*=(1-doneT); drawAA(C0, TRNA_TOP_Y+dy0, 'Met', a); }
+    }
+    if(k<6 && shown<28){
+      const aIdx=k+1, t=TRNA_T[aIdx];
+      if(shown>=t.a0){
+        const inT=clamp((shown-t.a0)/(t.a1-t.a0));
+        let aAlpha=inT;
+        if(shown>=28)aAlpha*=(1-termT);
+        if(doneT>0)aAlpha*=(1-doneT);
+        if(bonds<=aIdx-0.001){
+          const dyA=trnaDy(aIdx,shown)||0;
+          drawAA(C0+CDX*aIdx, TRNA_TOP_Y+dyA, AAS[aIdx], aAlpha);
+        }
+      }
+    }
+    if(doneT>0.6){
+      ctx.font='600 10px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#8a8a84'; ctx.textAlign='left'; ctx.textBaseline='middle';
+      ctx.fillText('多肽链', chainX+18, AA_Y+relY-6*AA_DY-22);
+    }
+    if(termT>0.02&&termT<0.98){
+      const rfX=C0+CDX*7;
+      blob(rfX,266,22,20,11,termT,{n:7,amp:0.35});
+      ctx.font='600 8px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle=GREY; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.globalAlpha=termT; ctx.fillText('RF',rfX,266); ctx.globalAlpha=1;
+    }
+    if(shown>=4 && shown<28 && rbAlpha>0.4){
+      ctx.font='600 8px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#c0c0ba'; ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText('E', rx-CDX, mRNA_Y+34);
+      ctx.fillText('P', rx, mRNA_Y+34);
+      ctx.fillText('A', rx+CDX, mRNA_Y+34);
+    }
+    ctx.font='600 11px -apple-system,"PingFang SC",sans-serif'; ctx.fillStyle='#8a8a84'; ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+    let caption;
+    if(shown<1.5) caption='小亚基与 mRNA 结合';
+    else if(shown<3) caption='起始 tRNA（Met）识别起始密码子 AUG，Met 随之进入';
+    else if(shown<4) caption='大亚基结合，形成完整核糖体';
+    else if(shown<28){
+      const c=Math.min(6,Math.floor((shown-4)/4)), l=shown-4-c*4;
+      if(l<1)caption='进位：氨酰-tRNA 进入 A 位，反密码子与密码子配对';
+      else if(l<2)caption='成肽：肽基转移酶把 P 位肽链转移到 A 位氨基酸上';
+      else if(l<3)caption='移位：核糖体沿 mRNA 移动一个密码子（3 nt）';
+      else caption='空载 tRNA 从 E 位离开';
+    }
+    else if(shown<30) caption='终止：终止密码子 UAA 进入 A 位，释放因子结合';
+    else caption='肽链释放，核糖体解离';
+    ctx.fillText(caption, 12, H-18);
+  }
+  const TOTAL=34, DUR=340;
+  let step=0, shown=0, from=0, to=0, t0=-1e9;
+  const upd=()=>cntEl.textContent=String(step).padStart(2,'0')+' / '+TOTAL;
+  upd();
+  function go(dir){ const tgt=Math.max(0,Math.min(TOTAL,step+dir)); if(tgt===step)return; from=shown; step=tgt; to=step; t0=performance.now(); upd(); }
+  function isActive(){ return sec.classList.contains('active'); }
+  let last=0;
+  function loop(now){ if(isActive()){ if(!last)last=now; const t=Math.min(1,(now-t0)/DUR); shown=from+(to-from)*easeIO(t); draw(shown); } else { last=0; } requestAnimationFrame(loop); }
+  requestAnimationFrame(loop);
+  sec.querySelector('.next').onclick=()=>go(1); sec.querySelector('.prev').onclick=()=>go(-1);
+  return {go,isActive};
+})();
+
+const panes=[paneRep,paneTrx,paneTln];
+const tabs=document.querySelectorAll('.tab');
+const sections=document.querySelectorAll('.pane');
+let active=0;
+function activate(i){ active=i; sections.forEach((s,j)=>s.classList.toggle('active',i===j)); tabs.forEach((t,j)=>t.classList.toggle('active',i===j)); }
+tabs.forEach(t=>t.addEventListener('click',()=>activate(parseInt(t.dataset.i,10))));
+window.addEventListener('keydown', e=>{
+  if(e.key==='ArrowRight'||e.key==='ArrowDown'){ e.preventDefault(); panes[active].go(1); }
+  else if(e.key==='ArrowLeft'||e.key==='ArrowUp'){ e.preventDefault(); panes[active].go(-1); }
+});
+</script>
+</body>
+</html>
